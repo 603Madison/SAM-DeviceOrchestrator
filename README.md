@@ -10,10 +10,11 @@ feel like one thing:
   that device open already signed in, pointed at your own servers. No addresses to type.
 - **Notifications everywhere.** What pings your phone shows on your laptop, and the other way
   round. Dismiss it on one and it goes from the others.
-- **Clipboard and links.** Send what you copied, or the page you're on, to another device.
+- **Clipboard, links and files.** Send what you copied, the page you're on, or a file, to another device.
+- **Your phone, on your computer.** Answer a chat, decline a call or send a text without picking it up.
 - **Carry on where you were.** The song, video, page or route open on one device is offered on
   the others.
-- **Find it.** Ring a phone that's under a cushion.
+- **Find it, lock it.** Ring a phone that's under a cushion; lock a laptop you left behind.
 - **Your devices.** Which are connected, their batteries, and a way to sign one out from
   anywhere if it's lost.
 
@@ -102,6 +103,8 @@ Everything is on the Admin page; these win at every start, for configuration as 
 |---|---|
 | `SAMO_PUBLIC_URL` | The address people and devices use. |
 | `SAMO_APPS` | `music=https://music.example.com,health=https://health.example.com,…` |
+| `SAMO_FILE_MAX_MB` | The biggest file that may be sent between devices (1024). |
+| `SAMO_MATRIX_URL`, `SAMO_MATRIX_SERVER_NAME`, `SAMO_MATRIX_FEDERATION` | A Matrix server beside this one: [docs/MATRIX.md](docs/MATRIX.md). |
 | `SAMO_OIDC_ISSUER`, `SAMO_OIDC_CLIENT_ID`, `SAMO_OIDC_CLIENT_SECRET` | Single sign-on. |
 | `SAMO_OIDC_BUTTON_LABEL`, `SAMO_OIDC_SCOPES` | |
 | `SAMO_OIDC_USER_GROUP`, `SAMO_OIDC_ADMIN_GROUP` | Who may sign in; who is an admin. |
@@ -109,6 +112,9 @@ Everything is on the Admin page; these win at every start, for configuration as 
 | `SAMO_ADMIN_USERNAME`, `SAMO_ADMIN_PASSWORD` | The break-glass admin, for a new server. |
 | `SAMO_TRUST_PROXY`, `SAMO_PROXIES`, `SAMO_CLIENT_IP_HEADER` | Behind a reverse proxy. |
 | `SAMO_DATA_DIR`, `SAMO_HOST`, `SAMO_PORT` | Where it keeps things and listens (`/data`, `0.0.0.0`, `8080`). |
+
+The first time you update from 0.1, take the new lines from `deploy/` too: the container now runs read-only, with no
+privileges and a memory limit.
 
 Lost the break-glass password: `samo-server reset-admin-password` in the container.
 
@@ -121,6 +127,8 @@ Lost the break-glass password: `samo-server reset-admin-password` in the contain
   something to which, when, and how big it was; and device names, kinds and battery levels.
 - **Sealing doesn't prove who sent something**: the server says which device did. A server gone
   bad could send a device a link or a ring it made up; it couldn't read your notifications.
+- **Files are encrypted the same way.** The server knows a file's size and which device it's for, and deletes it
+  once it's collected (or after a week).
 - **A ticket is for one server, once, for two minutes.** One app's server can't use it on another.
 - **The break-glass admin never gets tickets**, and no ticket ever signs in to another server's
   break-glass admin.

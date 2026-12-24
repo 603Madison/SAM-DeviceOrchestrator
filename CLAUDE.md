@@ -10,7 +10,8 @@ and notifications, clipboard, links and "carry on here" between a person's devic
 - `shared/`: the API's models (kotlinx.serialization, `com.orchestrator.api`) and `Seal` (sealing
   for a device), used by the server and the Android app. The web's copies are in
   `web/src/lib/types.ts` and `web/src/lib/seal.ts`, the Linux agent's in `linux/src/`; keep them in
-  step. All three open the test vector in PROTOCOL.md.
+  step. All three open the test vector in PROTOCOL.md;
+  the same goes for files (`FileSeal`, `web/src/lib/fileSeal.ts`).
 - `server/` (`com.orchestrator.server`): Kotlin + Ktor + SQLite, built like
   SuperAwesomeMagicalVideo's and Health's servers (auth, sessions, break-glass admin, OIDC with
   PKCE, `ApiError`, `Database.tx`; `auth/`, `util/` and `db/` are ported from them, and so are
@@ -18,6 +19,13 @@ and notifications, clipboard, links and "carry on here" between a person's devic
   - `devices/`: `DeviceStore` (a device is an app sign-in that registered a key; removing it ends
     the session), `MessageStore` (what's waiting, sealed), `Hub` (who's connected), `DeviceRoutes`
     (REST and the WebSocket at `/api/stream`).
+  - The live line carries nothing itself: `Hub` only nudges, and each line reads `messages` in `seq` order.
+    Anything that ends a sign-in goes through `SessionStore`, whose `ended` nudges the person's lines to
+    look whether they may stay. Don't hold messages in memory or drop connections by hand.
+  - `files/`: `FileStore` (encrypted files on their way, quotas, `tidy`). `Services.tidy` clears what's past its
+    time, every quarter of an hour.
+  - `matrix/Matrix.kt`: sign-ins for the Matrix homeserver beside it (docs/MATRIX.md), its settings file, and
+    people's names there, which are never reused.
   - `tickets/Tickets.kt`: signs tickets (ES256; the key is made at first use and kept sealed in
     `settings`).
   - `kit/OrchestratorTickets.kt`: what each of the family's servers uses to check a ticket. It's
@@ -39,6 +47,8 @@ and notifications, clipboard, links and "carry on here" between a person's devic
 - **The server never sees what devices send each other.** Everything between devices is a
   `Payload` sealed with `Seal` for the receiving device. Don't add a message kind the server
   reads, a plaintext field beside the sealed one, or a log line with content.
+- **Nothing a device does on someone's behalf (calls, texts, replies, locking) without a switch for it** on that
+  device; texts and calls start off.
 - **A ticket is the only thing shared with another server**, and only its public keys are
   published. Never the break-glass admin (here or there). A ticket's audience is the app
   server's address: never issue one for an address the admin didn't list.

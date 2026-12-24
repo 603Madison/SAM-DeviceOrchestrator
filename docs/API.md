@@ -34,6 +34,7 @@ sealing scheme and what the family's servers do with a ticket, in [PROTOCOL.md](
 | `POST /api/messages` | Sends something sealed to some of the person's devices (a device, or the web page). |
 | `GET /api/messages`, `POST /api/messages/ack` `{ids}` | What's waiting for this device. |
 | `GET /api/stream` | WebSocket: the device's live line. |
+| `POST /api/files?to=…`, `GET /api/files/{id}`, `DELETE /api/files/{id}`, `GET /api/files/limits` | Files on their way, encrypted (devices; the web page may send). |
 
 ## For the family's servers (no sign-in)
 
