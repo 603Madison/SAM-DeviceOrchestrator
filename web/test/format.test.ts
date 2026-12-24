@@ -1,7 +1,7 @@
 import { pairingCode } from "../src/lib/pairing.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ago, percent, webAddress } from "../src/lib/format.ts";
+import { ago, percent, webAddress, fileSize } from "../src/lib/format.ts";
 import { safeReturn } from "../src/lib/paths.ts";
 import { backFor, tabOf } from "../src/lib/nav.ts";
 
@@ -59,4 +59,8 @@ test("pairing codes are six digits from the challenge, the same as the devices w
   assert.match(code, /^\d{3} \d{3}$/);
   assert.equal(code, "249 228");
   assert.notEqual(code, pairingCode("F9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cN"));
+});
+
+test("file sizes are said as people say them", () => {
+  assert.deepEqual([0, 1, 999, 1000, 1536, 10 * 1024 * 1024, 1024 ** 3, 1023.9 * 1024].map(fileSize), ["0 bytes", "1 byte", "999 bytes", "1 KB", "1.5 KB", "10 MB", "1 GB", "1 MB"]);
 });

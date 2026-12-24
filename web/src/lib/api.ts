@@ -1,5 +1,5 @@
 import type {
-  AdminSettings, AppLink, AuthConfig, Device, Me, OidcSettings, OutgoingMessage, SentMessage, ServerSettings, SessionInfo, User,
+  AdminSettings, AppLink, AuthConfig, Device, FileLimits, Me, OidcSettings, OutgoingMessage, SentMessage, ServerSettings, SessionInfo, StoredFile, User,
 } from "./types";
 
 /** An error from the server, with a message meant for people. */
@@ -33,6 +33,27 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
+/** Sends an encrypted file for [to], telling [progress] how far it is: `fetch` can't say. */
+function upload(to: string[], body: Blob, progress: (sent: number) => void, signal: AbortSignal): Promise<StoredFile> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/files?to=${to.map(encodeURIComponent).join(",")}`);
+    xhr.setRequestHeader("X-SAMO", "1");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => progress(e.loaded);
+    xhr.onerror = () => reject(new ApiError(0, "The server can't be reached. Check your connection."));
+    xhr.onabort = () => reject(new DOMException("Stopped", "AbortError"));
+    xhr.onload = () => {
+      const data = (() => { try { return JSON.parse(xhr.responseText); } catch { return null; } })();
+      if (xhr.status === 401) onSignedOut?.();
+      if (xhr.status >= 200 && xhr.status < 300 && data) resolve(data as StoredFile);
+      else reject(new ApiError(xhr.status, data?.error ?? (xhr.status === 413 ? "That file is too big for this server" : `The server answered ${xhr.status}`)));
+    };
+    signal.addEventListener("abort", () => xhr.abort());
+    xhr.send(body);
+  });
+}
+
 const get = <T>(path: string) => request<T>("GET", path);
 const post = <T>(path: string, body?: unknown) => request<T>("POST", path, body ?? {});
 const put = <T>(path: string, body: unknown) => request<T>("PUT", path, body);
@@ -59,6 +80,9 @@ export const api = {
   removeDevice: (id: string) => del<{ ok: boolean }>(`/api/devices/${q(id)}`),
   /** Sends what was sealed for each device (lib/seal.ts): the server only passes it on. */
   send: (message: OutgoingMessage) => post<SentMessage>("/api/messages", message),
+
+  fileLimits: () => get<FileLimits>("/api/files/limits"),
+  sendFile: upload,
 
   // The family's apps
   apps: () => get<AppLink[]>("/api/apps"),

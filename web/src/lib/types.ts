@@ -45,7 +45,8 @@ export type DeviceKind = "LINUX" | "ANDROID" | "OTHER";
 export interface Battery { level: number; charging: boolean }
 
 /** What a device can do with what it's sent. */
-export type Capability = "notifications" | "clipboard" | "links" | "ring" | "activity" | "media";
+export type Capability = "notifications" | "clipboard" | "links" | "ring" | "activity" | "media"
+  | "actions" | "files" | "calls" | "callControl" | "texts" | "lock" | "apps";
 
 /** One of a person's signed-in devices. */
 export interface Device {
@@ -90,13 +91,26 @@ export interface OutgoingMessage {
   collapseKey?: string;
 }
 
-export interface SentMessage { delivered: string[]; queued: string[] }
+export interface SentMessage {
+  delivered: string[];
+  queued: string[];
+  /** Devices it was for that are gone. */
+  unknown?: string[];
+}
+
+/** A file the server keeps, encrypted, until its receivers have it. */
+export interface StoredFile { id: string; size: number; expiresAt: number }
+
+export interface FileLimits { maxBytes: number; keepSeconds: number }
 
 /** What's inside a sealed message, of the kinds the web page sends. Devices know more (docs/PROTOCOL.md). */
 export type Payload =
   | { type: "clipboard"; text: string }
   | { type: "link"; url: string; title: string }
-  | { type: "ring"; on: boolean };
+  | { type: "ring"; on: boolean }
+  | { type: "file"; id: string; key: string; name: string; size: number; mime: string }
+  | { type: "text"; to: string; body: string }
+  | { type: "lock" };
 
 // ---- Admin ----
 
@@ -122,7 +136,13 @@ export interface ServerSettings {
   apps: AppLink[];
   /** How long something sent to a device that's away is kept for it, in hours. */
   keepHours: number;
+  /** The biggest file that may be sent between devices, in MB. */
+  fileMaxMb: number;
+  matrix: MatrixSettings;
 }
+
+/** The Matrix homeserver beside the orchestrator; blank when there isn't one. */
+export interface MatrixSettings { url: string; serverName: string; federation: boolean }
 
 export interface AdminSettings {
   settings: ServerSettings;
@@ -131,4 +151,8 @@ export interface AdminSettings {
   /** Settings fixed by environment variables (SAMO_APPS, SAMO_PUBLIC_URL, …), which win at every start. */
   fromEnvironment: string[];
   version: string;
+  /** What a Matrix homeserver needs in its settings to accept sign-ins from here. */
+  matrixConfig?: string;
+  /** They're written where the homeserver beside this server reads them, so nothing needs copying. */
+  matrixManaged: boolean;
 }

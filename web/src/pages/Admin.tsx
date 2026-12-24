@@ -157,6 +157,7 @@ function ServerForm({ initial, onSaved }: { initial: AdminSettings; onSaved: (s:
   useEffect(() => { setSettings(initial.settings); }, [initial]);
   const env = new Set(initial.fromEnvironment);
   const oidc = settings.oidc;
+  const setMatrix = (change: Partial<ServerSettings["matrix"]>) => setSettings({ ...settings, matrix: { ...settings.matrix, ...change } });
   const setOidc = (change: Partial<typeof oidc>) => setSettings({ ...settings, oidc: { ...oidc, ...change } });
   const lockedNote = (key: string) => (env.has(key) ? ` Set by ${key}, which wins at every start.` : "");
   const apps = settings.apps;
@@ -186,10 +187,44 @@ function ServerForm({ initial, onSaved }: { initial: AdminSettings; onSaved: (s:
           <Field label="Keep undelivered things for" help="What's sent to a device that's away waits for it this long at most, sealed, then is dropped. Links wait up to a week, the clipboard ten minutes.">
             <span className="field-inline">
               <NumberInput inputMode="numeric" min={1} max={720} value={settings.keepHours} format={(n) => String(Math.round(n))}
-                onChange={(n) => setSettings({ ...settings, keepHours: n == null ? 72 : Math.max(1, Math.min(720, Math.round(n))) })} aria-label="Hours" />
+                onChange={(n) => setSettings({ ...settings, keepHours: n == null ? 168 : Math.max(1, Math.min(720, Math.round(n))) })} aria-label="Hours" />
               <span className="muted">hours</span>
             </span>
           </Field>
+          <Field label="Biggest file" help={`The most one file sent between devices may be. A person can have four times that waiting.${lockedNote("SAMO_FILE_MAX_MB")}`}>
+            <span className="field-inline">
+              <NumberInput inputMode="numeric" min={1} max={100000} value={settings.fileMaxMb} format={(n) => String(Math.round(n))}
+                onChange={(n) => setSettings({ ...settings, fileMaxMb: n == null ? 1024 : Math.max(1, Math.min(100000, Math.round(n))) })} aria-label="Megabytes" />
+              <span className="muted">MB</span>
+            </span>
+          </Field>
+        </div>
+      </section>
+
+      <section className="panel">
+        <h2>Matrix</h2>
+        <p className="muted">
+          A Matrix server beside this one gives everyone signed in here an account for messages, with nothing to register. Leave these empty if you don't have one.
+        </p>
+        <div className="form-stack">
+          <Field label="Address" help={`Where apps reach it.${lockedNote("SAMO_MATRIX_URL")}`}>
+            <input value={settings.matrix.url} placeholder="https://matrix.example.com" inputMode="url" autoCapitalize="none" spellCheck={false}
+              onChange={(e) => setMatrix({ url: e.target.value })} />
+          </Field>
+          <Field label="Server name" help={`What comes after the colon in people's Matrix names: @maddie:${settings.matrix.serverName || "example.com"}. It can't change once anyone has signed in.${lockedNote("SAMO_MATRIX_SERVER_NAME")}`}>
+            <input value={settings.matrix.serverName} placeholder="example.com" autoCapitalize="none" spellCheck={false} onChange={(e) => setMatrix({ serverName: e.target.value })} />
+          </Field>
+          <Toggle checked={settings.matrix.federation} onChange={(federation) => setMatrix({ federation })} label="Talk to other Matrix servers"
+            help={`Off: only the people here can write to each other.${lockedNote("SAMO_MATRIX_FEDERATION")}`} />
+          {initial.matrixConfig && (initial.matrixManaged
+            ? <div className="notice notice-quiet">The Matrix server beside this one gets its settings from here. Restart it after changing any.</div>
+            : (
+              <details>
+                <summary>What the Matrix server needs in its settings</summary>
+                <pre className="config-text">{initial.matrixConfig}</pre>
+              </details>
+            ))}
+          {!initial.matrixConfig && settings.matrix.url !== "" && !settings.publicUrl && <div className="notice notice-quiet">Set the public address first: the Matrix server only takes sign-ins from there.</div>}
         </div>
       </section>
 

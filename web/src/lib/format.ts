@@ -44,3 +44,13 @@ export function webAddress(typed: string): string | null {
     return null;
   }
 }
+
+/** "3.4 MB": a file's size, as people say it. */
+export function fileSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let n = bytes;
+  let unit = -1;
+  do { n /= 1024; unit++; } while (n >= 999.5 && unit < units.length - 1);
+  return `${n < 10 ? Number(n.toFixed(1)) : Math.round(n)} ${units[unit]}`;
+}
