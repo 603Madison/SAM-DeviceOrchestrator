@@ -3,7 +3,7 @@
 # See README.md for running it.
 
 # The web app (built once, whatever platform the image is for).
-FROM --platform=$BUILDPLATFORM docker.io/library/node:22-alpine AS web
+FROM --platform=$BUILDPLATFORM docker.io/library/node:24-alpine AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -27,7 +27,7 @@ RUN --mount=type=cache,target=/root/.gradle ./gradlew --no-daemon -Dorg.gradle.j
 FROM docker.io/library/eclipse-temurin:21-jre-alpine
 RUN apk add --no-cache tini \
     && addgroup -S -g 1000 samo && adduser -S -D -H -u 1000 -G samo samo \
-    && mkdir -p /data && chown samo:samo /data && chmod 700 /data
+    && mkdir -p /data /matrix && chown samo:samo /data /matrix && chmod 700 /data
 COPY --from=server /src/server/build/install/samo-server /opt/samo
 ENV SAMO_DATA_DIR=/data \
     SAMO_PORT=8080 \
@@ -35,7 +35,7 @@ ENV SAMO_DATA_DIR=/data \
 USER samo
 VOLUME /data
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD wget -qO /dev/null http://127.0.0.1:8080/api/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD wget -qO /dev/null "http://127.0.0.1:${SAMO_PORT:-8080}/api/health" || exit 1
 LABEL org.opencontainers.image.title="SuperAwesomeMagicalOrchestrator" \
       org.opencontainers.image.description="Sign in once on each device: every app signed in, notifications, clipboard and links shared between your devices" \
       org.opencontainers.image.licenses="GPL-3.0-only"

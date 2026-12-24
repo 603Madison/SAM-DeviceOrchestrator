@@ -41,6 +41,11 @@ class PendingLogins(private val clock: () -> Long = System::currentTimeMillis) {
         return found.userId.takeIf { secureEquals(OidcClient.challengeOf(verifier), found.challenge) }
     }
 
+    /** [userId]'s sign-ins were ended: so are the ones on their way. */
+    fun forget(userId: String) {
+        codes.entries.removeIf { it.value.userId == userId }
+    }
+
     private fun purge() {
         val now = clock()
         states.entries.removeIf { now - it.value.createdAt > STATE_TTL_MS }

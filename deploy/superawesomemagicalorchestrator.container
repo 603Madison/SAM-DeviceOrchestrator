@@ -23,6 +23,18 @@ PublishPort=8097:8080
 # A named volume; or a folder, e.g. Volume=%h/superawesomemagicalorchestrator:/data:Z
 Volume=superawesomemagicalorchestrator-data:/data:Z
 Environment=TZ=America/New_York
+# It needs nothing beyond its data folder: no privileges, nothing else to write to. (SQLite's own
+# library is unpacked in /tmp, so that has to be allowed to run.)
+ReadOnly=true
+Tmpfs=/tmp:rw,exec,nosuid,nodev,size=64m
+NoNewPrivileges=true
+DropCapability=all
+PodmanArgs=--memory=1g
+# A Matrix server beside this one (docs/MATRIX.md): take the # off these three (and its volume's), with your own names.
+# Environment=SAMO_MATRIX_URL=https://matrix.example.com
+# Environment=SAMO_MATRIX_SERVER_NAME=example.com
+# Environment=SAMO_MATRIX_CONFIG=/matrix/tuwunel.toml
+# Volume=superawesomemagicalorchestrator-matrix-config:/matrix
 # Environment=SAMO_PUBLIC_URL=https://orchestrator.example.com
 # Environment=SAMO_TRUST_PROXY=true
 # Secrets are better in a file only you can read:

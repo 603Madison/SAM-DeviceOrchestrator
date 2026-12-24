@@ -1,45 +1,49 @@
 package com.orchestrator.server.devices
 
-import com.orchestrator.api.Device
-import com.orchestrator.api.IncomingMessage
-import com.orchestrator.api.StreamFrame
 import kotlinx.coroutines.channels.Channel
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** The devices connected right now, and a way to hand each what's for it at once. */
+/**
+ * The devices connected right now, and a way to nudge each. The hub carries no messages: a nudged
+ * line reads what's waiting for its device from the database, in order, so nothing is lost, doubled
+ * or overtaken however things race, and a slow device holds nothing in memory.
+ */
 class Hub {
-    /** One open stream. [frames] is what's on its way to the device; a full queue means it has stalled. */
+    /** One open line. */
     class Connection(val userId: String, val deviceId: String) {
-        val frames = Channel<StreamFrame>(capacity = 256)
+        /** Something to look at: messages, the list of devices, or whether it may still be here. */
+        val nudges = Channel<Unit>(Channel.CONFLATED)
+        val devicesChanged = AtomicBoolean(true)
     }
 
     private val connections = ConcurrentHashMap<String, Connection>()
 
-    /** [deviceId] connected; an earlier connection of the same device is closed (it reconnected). */
+    /** [deviceId] connected; an earlier line of the same device is closed (it reconnected). */
     fun connect(userId: String, deviceId: String): Connection {
         val connection = Connection(userId, deviceId)
-        connections.put(deviceId, connection)?.frames?.close()
+        connections.put(deviceId, connection)?.nudges?.close()
         return connection
     }
 
-    fun disconnect(connection: Connection) {
-        connections.remove(connection.deviceId, connection)
-        connection.frames.close()
+    /** That line ended. False if the device has a newer one, so it's still here. */
+    fun disconnect(connection: Connection): Boolean {
+        connection.nudges.close()
+        return connections.remove(connection.deviceId, connection)
     }
 
     fun online(deviceId: String): Boolean = connections.containsKey(deviceId)
 
-    /** Whether [message] went out to a connected [deviceId] (it stays stored until the device says it arrived). */
-    fun deliver(deviceId: String, message: IncomingMessage): Boolean =
-        connections[deviceId]?.frames?.trySend(StreamFrame.Message(message))?.isSuccess == true
+    /** Something was stored for [deviceId]; whether it's connected to get it. */
+    fun nudge(deviceId: String): Boolean = connections[deviceId]?.nudges?.trySend(Unit)?.isSuccess == true
 
-    /** Tells every connected device of [userId] what the devices are now. */
-    fun devicesChanged(userId: String, devices: (String) -> List<Device>) {
-        connections.values.filter { it.userId == userId }.forEach { it.frames.trySend(StreamFrame.Devices(devices(it.deviceId))) }
-    }
-
-    /** Ends the stream of a device that was signed out or removed. */
-    fun drop(deviceId: String) {
-        connections.remove(deviceId)?.frames?.close()
+    /** [userId]'s devices changed (one came, went, was renamed), or their sign-ins did. */
+    fun nudgeAll(userId: String) {
+        connections.values.forEach {
+            if (it.userId == userId) {
+                it.devicesChanged.set(true)
+                it.nudges.trySend(Unit)
+            }
+        }
     }
 }

@@ -1,0 +1,26 @@
+# The Matrix homeserver beside the orchestrator (optional; docs/MATRIX.md). Copy it next to
+# superawesomemagicalorchestrator.container, and take the # off the Matrix lines there.
+
+[Unit]
+Description=Matrix homeserver beside SuperAwesomeMagicalOrchestrator
+Wants=network-online.target superawesomemagicalorchestrator.service
+After=network-online.target superawesomemagicalorchestrator.service
+
+[Container]
+Image=ghcr.io/matrix-construct/tuwunel:v2.1.1
+ContainerName=superawesomemagicalorchestrator-matrix
+PublishPort=127.0.0.1:8098:8008
+Volume=superawesomemagicalorchestrator-matrix-data:/var/lib/tuwunel
+# Its settings, written by the orchestrator.
+Volume=superawesomemagicalorchestrator-matrix-config:/etc/tuwunel:ro
+Environment=TUWUNEL_CONFIG=/etc/tuwunel/tuwunel.toml
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+# Until the orchestrator has written the settings, there's nothing to start with: it tries again.
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -13,7 +13,12 @@ import com.orchestrator.api.User
  * is stored, so the database can't be used to sign in. A sign-in lasts while it's used: a month
  * for browsers, a year for the app.
  */
-class SessionStore(private val db: Database, private val clock: () -> Long = System::currentTimeMillis) {
+class SessionStore(
+    private val db: Database,
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** Told whenever sign-ins of a person are ended, however that came about: their open lines look again whether they may stay. */
+    private val ended: (userId: String) -> Unit = {},
+) {
     suspend fun create(userId: String, kind: SessionKind, name: String): String {
         val token = Random.token()
         val now = clock()
@@ -78,11 +83,25 @@ class SessionStore(private val db: Database, private val clock: () -> Long = Sys
     }
 
     suspend fun revoke(userId: String, sessionId: String): Boolean =
-        db.tx { update("DELETE FROM sessions WHERE id = ? AND user_id = ?", sessionId, userId) } > 0
+        (db.tx { update("DELETE FROM sessions WHERE id = ? AND user_id = ?", sessionId, userId) } > 0).also { if (it) ended(userId) }
 
-    suspend fun revokeToken(token: String) = db.tx { update("DELETE FROM sessions WHERE id = ?", idOf(token)) }
+    suspend fun revokeToken(token: String) {
+        val userId = db.tx {
+            one("SELECT user_id FROM sessions WHERE id = ?", idOf(token)) { it.string("user_id") }.also { update("DELETE FROM sessions WHERE id = ?", idOf(token)) }
+        }
+        userId?.let(ended)
+    }
 
-    suspend fun revokeAll(userId: String) = db.tx { update("DELETE FROM sessions WHERE user_id = ?", userId) }
+    /** Ends all of [userId]'s sign-ins, or all but [except]. */
+    suspend fun revokeAll(userId: String, except: String? = null) {
+        db.tx { update("DELETE FROM sessions WHERE user_id = ? AND id IS NOT ?", userId, except) }
+        ended(userId)
+    }
+
+    /** Whether [sessionId] still counts: not ended, not too old, its person not turned off or removed. */
+    suspend fun valid(sessionId: String): Boolean = db.tx {
+        one("SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND u.disabled = 0", sessionId, clock()) { true }
+    } == true
 
     suspend fun purgeExpired() = db.tx { update("DELETE FROM sessions WHERE expires_at < ?", clock()) }
 

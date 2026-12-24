@@ -67,15 +67,14 @@ class DeviceStore(private val db: Database, private val clock: () -> Long = Syst
         return byId(userId, id)!!
     }
 
-    suspend fun seen(id: String, battery: Battery? = null) = db.tx {
-        if (battery != null) {
-            update(
-                "UPDATE devices SET last_seen_at = ?, battery_level = ?, battery_charging = ? WHERE id = ?",
-                clock(), battery.level.coerceIn(0, 100), battery.charging, id,
-            )
-        } else {
-            update("UPDATE devices SET last_seen_at = ? WHERE id = ?", clock(), id)
-        }
+    /** [id] was here just now. Whether its [battery] is news to the person's other devices. */
+    suspend fun seen(id: String, battery: Battery? = null): Boolean = db.tx {
+        update("UPDATE devices SET last_seen_at = ? WHERE id = ?", clock(), id)
+        val level = battery?.level?.coerceIn(0, 100)
+        level != null && update(
+            "UPDATE devices SET battery_level = ?, battery_charging = ? WHERE id = ? AND (battery_level IS NOT ? OR battery_charging IS NOT ?)",
+            level, battery.charging, id, level, battery.charging,
+        ) > 0
     }
 
     companion object {

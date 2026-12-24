@@ -78,6 +78,8 @@ suspend fun ApplicationCall.requireUser(services: Services): User = (principal(s
 /** The signed-in admin. */
 suspend fun ApplicationCall.requireAdmin(services: Services): User {
     val principal = principal(services) ?: throw ApiError.unauthorized()
+    // From the web page only: a device stays signed in for a year, long after someone may have stopped being an admin.
+    if (principal.session.kind != SessionKind.WEB) throw ApiError.forbidden("Admin is on the web page")
     return principal.user.also { if (!it.isAdmin) throw ApiError.forbidden() }
 }
 
@@ -127,10 +129,22 @@ fun ApplicationCall.clearedSessionCookie(secure: Boolean = isHttps) = Cookie(
  * write that one, and so get round the limit or use up someone else's.
  */
 fun clientAddress(direct: String, headers: Headers, config: ServerConfig): String {
-    if (!config.trustProxy) return direct
-    config.clientIpHeader?.let { name -> headers[name]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it } }
+    if (!config.trustProxy) return network(direct)
+    config.clientIpHeader?.let { name -> headers[name]?.trim()?.takeIf { it.isNotEmpty() }?.let { return network(it) } }
     val chain = headers.getAll("X-Forwarded-For").orEmpty().flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
-    return chain.getOrNull((chain.size - config.proxies).coerceAtLeast(0)) ?: direct
+    return network(chain.getOrNull((chain.size - config.proxies).coerceAtLeast(0)) ?: direct)
+}
+
+/**
+ * An address as what's counted for limits: an IPv6 one as its /64, since whoever has one address
+ * there has all of them. Anything that isn't an address is cut short and taken as it is.
+ */
+internal fun network(address: String): String {
+    val plain = address.trim().removePrefix("[").substringBefore(']').substringBefore('%')
+    if (plain.count { it == ':' } < 2 || !plain.all { it.isDigit() || it in "abcdefABCDEF:." }) return address.take(64)
+    val bytes = runCatching { java.net.InetAddress.getByName(plain).address }.getOrNull() ?: return address.take(64)
+    if (bytes.size != 16) return java.net.InetAddress.getByAddress(bytes).hostAddress // ::ffff:192.0.2.1 is an IPv4 one
+    return java.net.InetAddress.getByAddress(bytes.copyOf(8) + ByteArray(8)).hostAddress + "/64"
 }
 
 /**
@@ -180,8 +194,26 @@ class LoginThrottle(
 
     private fun add(address: String, account: String, now: Long) {
         keys(address, account).forEach { (key, _) -> failures.compute(key) { _, list -> list.orEmpty().filter { now - it <= windowMs } + now } }
-        if (failures.size > 30_000) failures.entries.removeIf { (_, list) -> list.all { now - it > windowMs } }
+        if (failures.size > MAX_KEPT) {
+            tidy()
+            // Still too many: someone is making names up. The quietest go first, so a real run of guesses stays counted.
+            val over = failures.size - MAX_KEPT
+            if (over > 0) failures.entries.sortedBy { it.value.size }.take(over + MAX_KEPT / 10).forEach { failures.remove(it.key) }
+        }
     }
 
+    /** Forgets what's past its window. */
+    @Synchronized
+    fun tidy() {
+        val now = clock()
+        failures.entries.removeIf { (_, list) -> list.none { now - it <= windowMs } }
+    }
+
+    internal val kept: Int get() = failures.size
+
     private fun recent(key: String, now: Long): Int = failures[key]?.count { now - it <= windowMs } ?: 0
+
+    private companion object {
+        const val MAX_KEPT = 30_000
+    }
 }

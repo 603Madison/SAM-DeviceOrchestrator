@@ -15,6 +15,7 @@ import com.orchestrator.api.AppLink
 import com.orchestrator.api.Device
 import com.orchestrator.api.Ticket
 import com.orchestrator.server.SettingsStore
+import com.orchestrator.server.auth.SessionStore
 import com.orchestrator.server.util.Random
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,7 +30,15 @@ data class TicketIdentity(
     val oidcIssuer: String?,
     val oidcSubject: String?,
     val groups: List<String>,
-)
+    /** When the identity provider last said so. */
+    val identityAt: Long? = null,
+) {
+    /**
+     * Whether the identity provider should be asked again before this is vouched for: someone it has
+     * removed, or moved out of a group, mustn't keep getting tickets from a device signed in long ago.
+     */
+    fun stale(now: Long): Boolean = oidcSubject != null && now - (identityAt ?: 0) > SessionStore.SSO_WEB_MAX_MS
+}
 
 /**
  * Sign-in tickets: short-lived signed statements ("this person is signed in on this device")
@@ -86,7 +95,30 @@ class Tickets(private val settings: SettingsStore, private val clock: () -> Long
         return Ticket(app.id, app.url.trimEnd('/'), jwt.serialize(), expires)
     }
 
+    /** The public half as PEM, for a server that wants it in its settings (Matrix's). */
+    suspend fun publicKeyPem(): String {
+        val encoded = java.util.Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(key().toECPublicKey().encoded)
+        return "-----BEGIN PUBLIC KEY-----\n$encoded\n-----END PUBLIC KEY-----\n"
+    }
+
+    /**
+     * A sign-in for the Matrix homeserver: for [audience] only, and saying only who ([localpart]). It
+     * isn't a sign-in ticket for the family's servers (another type, no app), and theirs aren't one
+     * for it (another audience).
+     */
+    suspend fun matrix(issuer: String, audience: String, localpart: String): Pair<String, Long> {
+        val key = key()
+        val now = clock()
+        val expires = now + MATRIX_LIFETIME_MS
+        val claims = JWTClaimsSet.Builder().issuer(issuer).audience(audience).subject(localpart).jwtID(Random.token())
+            .issueTime(Date(now)).notBeforeTime(Date(now - SKEW_MS)).expirationTime(Date(expires)).build()
+        val jwt = SignedJWT(JWSHeader.Builder(JWSAlgorithm.ES256).keyID(key.keyID).type(JOSEObjectType.JWT).build(), claims)
+        jwt.sign(ECDSASigner(key))
+        return jwt.serialize() to expires
+    }
+
     companion object {
+        const val MATRIX_LIFETIME_MS = 60_000L
         private const val KEY = "tickets.key"
         const val LIFETIME_MS = 2L * 60 * 1000
         const val SKEW_MS = 30_000L

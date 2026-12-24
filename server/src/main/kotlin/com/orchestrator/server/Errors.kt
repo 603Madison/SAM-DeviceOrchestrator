@@ -11,6 +11,7 @@ class ApiError(val status: HttpStatusCode, message: String) : Exception(message)
         fun notFound(message: String = "Not found") = ApiError(HttpStatusCode.NotFound, message)
         fun conflict(message: String) = ApiError(HttpStatusCode.Conflict, message)
         fun tooMany(message: String) = ApiError(HttpStatusCode.TooManyRequests, message)
+        fun tooBig(message: String) = ApiError(HttpStatusCode.PayloadTooLarge, message)
         fun upstream(message: String) = ApiError(HttpStatusCode.BadGateway, message)
     }
 }

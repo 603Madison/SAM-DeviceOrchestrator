@@ -146,7 +146,8 @@ class OrchestratorTickets(
         const val TYPE = "samo-ticket+jwt"
         const val SKEW_MS = 30_000L
         const val MAX_LIFETIME_MS = 5L * 60 * 1000
-        const val MAX_TICKET = 8192
+        /** Room for someone in a great many groups. */
+        const val MAX_TICKET = 32_768
         private const val MAX_USED = 100_000
         private const val KEYS_FRESH_MS = 10L * 60 * 1000
         private const val KEYS_RETRY_MS = 10_000L

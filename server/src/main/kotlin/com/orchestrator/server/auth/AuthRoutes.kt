@@ -2,7 +2,6 @@ package com.orchestrator.server.auth
 
 import com.orchestrator.server.ApiError
 import com.orchestrator.server.Services
-import com.orchestrator.server.devices.announceDevices
 import io.ktor.http.Cookie
 import io.ktor.http.CookieEncoding
 import io.ktor.http.HttpHeaders
@@ -65,6 +64,8 @@ fun Route.authRoutes(services: Services) {
                 org.slf4j.LoggerFactory.getLogger("samo.auth").warn("Requests come through a reverse proxy, but SAMO_TRUST_PROXY isn't set: everyone looks like one address, so sign-in limits are shared. Set SAMO_TRUST_PROXY=true (and publish the port on 127.0.0.1 only).")
             }
             val request = call.receive<LoginRequest>()
+            // No account has a longer name: refused before it's remembered anywhere.
+            if (request.username.length > UserStore.MAX_NAME * 2) throw ApiError.unauthorized("Wrong username or password")
             val address = "ip:${clientAddress(call.request.local.remoteAddress, call.request.headers, services.config)}"
             val account = "user:${request.username.trim().lowercase()}"
             val attempt = services.throttle.check(address, account)
@@ -93,6 +94,8 @@ fun Route.authRoutes(services: Services) {
         get("/oidc/start") {
             val settings = services.settings.get()
             if (!settings.oidc.enabled) throw ApiError.notFound("Single sign-on isn't set up")
+            val address = clientAddress(call.request.local.remoteAddress, call.request.headers, services.config)
+            if (!services.startLimit.allow(address)) throw ApiError.tooMany("Too many sign-ins started. Try again in a minute.")
             val returnTo = safeReturn(call.request.queryParameters["return"])
             val discovery = services.oidc.discover(settings.oidc.issuer)
             val (state, pending) = services.pending.startOidc(returnTo)
@@ -175,9 +178,10 @@ fun Route.authRoutes(services: Services) {
                 throw ApiError.badRequest("The current password is wrong")
             }
             services.throttle.succeeded(address, account, attempt)
+            if (change.new == change.current) throw ApiError.badRequest("Choose a password you haven't used here")
             services.users.setPassword(principal.user.id, change.new)
             // Signs out everywhere else.
-            services.sessions.list(principal.user.id).filter { it.id != principal.session.id }.forEach { services.sessions.revoke(principal.user.id, it.id) }
+            services.sessions.revokeAll(principal.user.id, except = principal.session.id)
             call.respond(mapOf("ok" to true))
         }
         get("/sessions") {
@@ -187,13 +191,8 @@ fun Route.authRoutes(services: Services) {
         delete("/sessions/{id}") {
             val user = call.requireUser(services)
             val id = call.parameters["id"].orEmpty()
-            // A device's sign-in: ending it removes the device, so its line ends and the others hear.
-            val device = services.devices.bySession(id)?.takeIf { services.devices.byId(user.id, it.id) != null }
+            // A device's sign-in: ending it removes the device, its line ends and the others hear (SessionStore.ended).
             if (!services.sessions.revoke(user.id, id)) throw ApiError.notFound()
-            if (device != null) {
-                services.hub.drop(device.id)
-                services.announceDevices(user.id)
-            }
             call.respond(mapOf("ok" to true))
         }
     }
@@ -215,10 +214,12 @@ private suspend fun signIn(services: Services, call: ApplicationCall, user: User
 private suspend fun oidcUser(services: Services, call: ApplicationCall, code: String, pending: PendingLogins.OidcState): User {
     val settings = services.settings.get().oidc
     val discovery = services.oidc.discover(settings.issuer)
+    // Groups are wanted for the apps' tickets too, not only for who may sign in here.
     val identity = services.oidc.signIn(
         discovery, settings, services.settings.oidcClientSecret(), code, redirectUri(services, call), pending.verifier, pending.nonce,
     )
-    if (settings.userGroup.isNotBlank() && settings.userGroup !in identity.groups && settings.adminGroup !in identity.groups) {
+    val isAdmin = settings.adminGroup.isNotBlank() && settings.adminGroup in identity.groups
+    if (settings.userGroup.isNotBlank() && settings.userGroup !in identity.groups && !isAdmin) {
         throw ApiError.forbidden("Your account isn't in the group allowed to use this server (${settings.userGroup})")
     }
     val role = when {
@@ -230,7 +231,7 @@ private suspend fun oidcUser(services: Services, call: ApplicationCall, code: St
     if (existing != null) {
         if (existing.disabled) throw ApiError.forbidden("This account is turned off")
         // Kept for sign-in tickets: the family's servers ask the same questions of them.
-        services.users.setIdentity(existing.id, identity.email, identity.groups)
+        services.users.setIdentity(existing.id, identity)
         return if (role != null && role != existing.role) services.users.update(existing.id, role = role) else existing
     }
     if (!settings.autoCreateUsers) throw ApiError.forbidden("There's no account for you on this server yet; ask an admin")
@@ -241,7 +242,7 @@ private suspend fun oidcUser(services: Services, call: ApplicationCall, code: St
         oidcIssuer = identity.issuer,
         oidcSubject = identity.subject,
     )
-    services.users.setIdentity(user.id, identity.email, identity.groups)
+    services.users.setIdentity(user.id, identity)
     log.info("Created account {} for {} from single sign-on", user.username, identity.username)
     return user
 }

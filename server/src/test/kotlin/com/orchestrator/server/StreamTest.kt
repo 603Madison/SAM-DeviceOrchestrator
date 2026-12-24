@@ -133,4 +133,97 @@ class StreamTest {
             services.close()
         }
     }
+
+    /** A server on a port of its own, and [block] with it. */
+    private fun live(block: (Services, connect: (Signed) -> Line, signIn: (String) -> Signed) -> Unit) {
+        val services = testServices()
+        runBlocking { services.bootstrap() }
+        val server = embeddedServer(Netty, port = 0, host = "127.0.0.1") { module(services) }.start(wait = false)
+        val port = runBlocking { server.engine.resolvedConnectors().first().port }
+        val http = OkHttpClient()
+        val user = runBlocking { services.users.create("maddie", "Maddie", Role.USER, "a-long-password") }
+        try {
+            block(
+                services,
+                { who ->
+                    val frames = LinkedBlockingQueue<StreamFrame>()
+                    val closed = LinkedBlockingQueue<Int>()
+                    val socket = http.newWebSocket(
+                        Request.Builder().url("ws://127.0.0.1:$port/api/stream").header("Authorization", "Bearer ${who.token}").build(),
+                        object : WebSocketListener() {
+                            override fun onMessage(webSocket: WebSocket, text: String) { frames += ApiJson.decodeFromString(StreamFrame.serializer(), text) }
+                            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { closed += code; webSocket.close(code, null) }
+                            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { closed += -1 }
+                        },
+                    )
+                    Line(socket, frames, closed)
+                },
+                { name ->
+                    runBlocking {
+                        val token = services.sessions.create(user.id, SessionKind.APP, name)
+                        val session = services.sessions.resolve(token)!!.second
+                        val keys = Seal.newKeyPair()
+                        Signed(token, keys, services.devices.register(user.id, session.id, DeviceRegistration(name, DeviceKind.LINUX, publicKey = Seal.publicKeyText(keys.public))))
+                    }
+                },
+            )
+        } finally {
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+            server.stop(100, 500)
+            services.close()
+        }
+    }
+
+    private fun Services.queue(to: Signed, text: String, collapse: String? = null) = runBlocking {
+        messages.add(to.device.id, null, "Test", Seal.seal(Payload.Clipboard(text), to.device.publicKey, to.device.id), 600_000, collapse)
+        hub.nudge(to.device.id)
+    }
+
+    private fun Line.text(who: Signed): String =
+        (Seal.openPayload(await<StreamFrame.Message>().message.sealed, who.keys, who.device.id) as Payload.Clipboard).text
+
+    @Test
+    fun `everything that waited arrives, in order, with what's sent meanwhile after it and nothing twice`() = live { services, connect, signIn ->
+        val phone = signIn("Phone")
+        repeat(300) { services.queue(phone, "$it") }
+        val line = connect(phone)
+        assertEquals("0", line.text(phone))
+        repeat(100) { services.queue(phone, "${300 + it}") }
+        assertEquals((1 until 400).map { "$it" }, (1 until 400).map { line.text(phone) })
+        Thread.sleep(200)
+        assertTrue(line.frames.none { it is StreamFrame.Message })
+    }
+
+    @Test
+    fun `however a sign-in ends, its line ends too`() {
+        val ways = listOf<Pair<String, suspend Services.(userId: String, token: String) -> Unit>>(
+            "signed out everywhere" to { id, _ -> sessions.revokeAll(id) },
+            "signed out" to { _, token -> sessions.revokeToken(token) },
+            "turned off" to { id, _ -> users.update(id, disabled = true); sessions.revokeAll(id) },
+        )
+        for ((why, end) in ways) live { services, connect, signIn ->
+            val phone = signIn("Phone")
+            val line = connect(phone)
+            line.await<StreamFrame.Devices>()
+            runBlocking { services.end(services.users.byUsername("maddie")!!.id, phone.token) }
+            assertNotNull(why, line.closed.poll(5, TimeUnit.SECONDS))
+            val until = System.currentTimeMillis() + 5_000
+            while (services.hub.online(phone.device.id) && System.currentTimeMillis() < until) Thread.sleep(20)
+            assertTrue(why, !services.hub.online(phone.device.id))
+        }
+    }
+
+    @Test
+    fun `a device that connects again takes over, and stays online`() = live { services, connect, signIn ->
+        val phone = signIn("Phone")
+        val first = connect(phone)
+        first.await<StreamFrame.Devices>()
+        val second = connect(phone)
+        assertNotNull(first.closed.poll(5, TimeUnit.SECONDS))
+        Thread.sleep(200)
+        assertTrue(services.hub.online(phone.device.id))
+        services.queue(phone, "hello")
+        assertEquals("hello", second.text(phone))
+    }
 }

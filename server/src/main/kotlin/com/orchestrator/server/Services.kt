@@ -6,7 +6,11 @@ import com.orchestrator.server.auth.LoginThrottle
 import com.orchestrator.server.devices.DeviceStore
 import com.orchestrator.server.devices.Hub
 import com.orchestrator.server.devices.MessageStore
+import com.orchestrator.server.files.FileStore
+import com.orchestrator.server.matrix.Matrix
 import com.orchestrator.server.tickets.Tickets
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import com.orchestrator.server.util.WindowLimit
 import com.orchestrator.server.auth.OidcClient
 import com.orchestrator.server.auth.PendingLogins
@@ -41,20 +45,58 @@ class Services(
     val http: OkHttpClient = Http.createClient().newBuilder().dns(outbound).build()
 
     val users = UserStore(db, passwords, clock)
-    val sessions = SessionStore(db, clock)
+    val hub = Hub()
+    val pending = PendingLogins(clock)
+    val sessions = SessionStore(db, clock) { userId ->
+        pending.forget(userId)
+        hub.nudgeAll(userId)
+    }
     val settings = SettingsStore(db, box)
     val oidc = OidcClient(http, clock)
-    val pending = PendingLogins(clock)
     val throttle = LoginThrottle(clock = clock)
 
     val devices = DeviceStore(db, clock)
     val messages = MessageStore(db, clock)
-    val hub = Hub()
     val tickets = Tickets(settings, clock)
+    val matrix = Matrix(db, settings, tickets, config.matrixConfig, clock)
+    val files = FileStore(
+        db, config.filesDir,
+        maxBytes = { settings.get().fileMaxMb.coerceIn(1, 1024 * 1024) * FileStore.MB },
+        keepMs = { settings.get().keepHours.coerceIn(1, 24 * 30) * 3_600_000L },
+        clock = clock,
+    )
 
     /** One person's sends and tickets a minute: plenty for every notification, not for a runaway loop. */
     val sendLimit = WindowLimit(1200, 60_000, clock)
     val ticketLimit = WindowLimit(60, 60_000, clock)
+    /** Browsers sent off to the identity provider, from one address. */
+    val startLimit = WindowLimit(60, 60_000, clock)
+    val fileLimit = WindowLimit(120, 60_000, clock)
+
+    /** Clears out what's past its time (sign-ins, messages, files): at the start, and every quarter of an hour. */
+    suspend fun tidy() {
+        throttle.tidy()
+        sessions.purgeExpired()
+        messages.purgeExpired()
+        files.tidy()
+    }
+
+    /** Runs [tidy] now and then until cancelled. */
+    suspend fun keepTidy(): Nothing {
+        while (true) {
+            delay(TIDY_EVERY_MS)
+            try {
+                tidy()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.warn("Tidying up failed; trying again later", e)
+            }
+        }
+    }
+
+    /** The address people and devices use, when it's set: what sign-in tickets say they're from. */
+    suspend fun publicUrl(): String? = settings.get().publicUrl.trimEnd('/').ifBlank { null }
 
     override fun close() {
         db.close()
@@ -62,6 +104,7 @@ class Services(
 
     companion object {
         private val log = LoggerFactory.getLogger("samo")
+        private const val TIDY_EVERY_MS = 15L * 60 * 1000
 
         val version: String by lazy {
             runCatching {
@@ -85,7 +128,7 @@ class Services(
         }
 
         private fun ownerOnly(path: java.nio.file.Path, permissions: String) {
-            runCatching { java.nio.file.Files.setPosixFilePermissions(path, java.nio.file.attribute.PosixFilePermissions.fromString(permissions)) }
+            val _ = runCatching { java.nio.file.Files.setPosixFilePermissions(path, java.nio.file.attribute.PosixFilePermissions.fromString(permissions)) }
         }
 
         /** Opens the data folder and database. */
@@ -124,6 +167,14 @@ class Services(
                     publicUrl = env["SAMO_PUBLIC_URL"]?.trimEnd('/') ?: current.publicUrl,
                     localLogin = flag("SAMO_LOCAL_LOGIN") ?: current.localLogin,
                     apps = env["SAMO_APPS"]?.let(::appsFrom) ?: current.apps,
+                    fileMaxMb = env["SAMO_FILE_MAX_MB"]?.trim()?.toIntOrNull() ?: current.fileMaxMb,
+                    matrix = Matrix.validated(
+                        current.matrix.copy(
+                            url = env["SAMO_MATRIX_URL"] ?: current.matrix.url,
+                            serverName = env["SAMO_MATRIX_SERVER_NAME"] ?: current.matrix.serverName,
+                            federation = flag("SAMO_MATRIX_FEDERATION") ?: current.matrix.federation,
+                        ),
+                    ),
                     oidc = current.oidc.copy(
                         enabled = if (env["SAMO_OIDC_ISSUER"] != null && env["SAMO_OIDC_CLIENT_ID"] != null) true else current.oidc.enabled,
                         issuer = env["SAMO_OIDC_ISSUER"] ?: current.oidc.issuer,
@@ -137,8 +188,9 @@ class Services(
             }
             env["SAMO_OIDC_CLIENT_SECRET"]?.let { settings.setOidcClientSecret(it.trim()) }
         }
-        sessions.purgeExpired()
-        messages.purgeExpired()
+        tidy()
+        // The homeserver only accepts sign-ins from the address it's told, so there must be one.
+        publicUrl()?.let { matrix.writeConfig(it) }
     }
 
     /** Sets a new password for the break-glass admin (from the command line) and returns it. */

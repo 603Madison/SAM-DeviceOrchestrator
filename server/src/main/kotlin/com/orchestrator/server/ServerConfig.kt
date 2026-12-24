@@ -20,8 +20,11 @@ data class ServerConfig(
     val overrides: Map<String, String> = emptyMap(),
     /** Lets an identity provider on the server's own loopback be reached: for tests only (never from the environment). */
     val outboundLoopback: Boolean = false,
+    /** Where to write the settings of a Matrix homeserver that runs beside this server. */
+    val matrixConfig: File? = null,
 ) {
     val databaseFile: File get() = File(dataDir, "samo.db")
+    val filesDir: File get() = File(dataDir, "files")
     val secretKeyFile: File get() = File(dataDir, "secret.key")
 
     companion object {
@@ -35,6 +38,7 @@ data class ServerConfig(
             adminUsername = env["SAMO_ADMIN_USERNAME"]?.ifBlank { null } ?: "admin",
             // A placeholder copied from an example is known to everyone: a password is made instead.
             adminPassword = env["SAMO_ADMIN_PASSWORD"]?.ifBlank { null }?.takeUnless { it.trim().lowercase() in PLACEHOLDER_PASSWORDS },
+            matrixConfig = env["SAMO_MATRIX_CONFIG"]?.ifBlank { null }?.let(::File),
             overrides = env.filterKeys { it in OVERRIDES }.filterValues { it.isNotBlank() },
         )
 
@@ -52,6 +56,10 @@ data class ServerConfig(
             "SAMO_OIDC_SCOPES",
             "SAMO_LOCAL_LOGIN",
             "SAMO_APPS",
+            "SAMO_FILE_MAX_MB",
+            "SAMO_MATRIX_URL",
+            "SAMO_MATRIX_SERVER_NAME",
+            "SAMO_MATRIX_FEDERATION",
         )
     }
 }

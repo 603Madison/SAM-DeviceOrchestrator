@@ -9,6 +9,7 @@ class WindowLimit(private val max: Int, private val windowMs: Long, private val 
     /** Whether [key] may go now; if so, it counts. */
     fun allow(key: String): Boolean {
         val now = clock()
+        if (seen.size > MAX_KEYS) seen.entries.removeIf { (_, times) -> synchronized(times) { times.isEmpty() || now - times.last() >= windowMs } }
         val times = seen.computeIfAbsent(key) { ArrayDeque() }
         synchronized(times) {
             while (times.isNotEmpty() && now - times.first() >= windowMs) times.removeFirst()
@@ -16,5 +17,9 @@ class WindowLimit(private val max: Int, private val windowMs: Long, private val 
             times.addLast(now)
             return true
         }
+    }
+
+    private companion object {
+        const val MAX_KEYS = 10_000
     }
 }

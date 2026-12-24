@@ -2,6 +2,9 @@ package com.orchestrator.server
 
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 import kotlin.system.exitProcess
@@ -31,8 +34,10 @@ private fun serve(config: ServerConfig) {
     runBlocking { services.bootstrap() }
     log.info("SuperAwesomeMagicalOrchestrator server {} listening on {}:{}, data in {}", Services.version, config.host, config.port, config.dataDir)
     val server = embeddedServer(Netty, port = config.port, host = config.host) { module(services) }
+    val housekeeping = CoroutineScope(Dispatchers.Default).launch { services.keepTidy() }
     Runtime.getRuntime().addShutdownHook(
         Thread {
+            housekeeping.cancel()
             server.stop(1_000, 5_000)
             services.close()
         },

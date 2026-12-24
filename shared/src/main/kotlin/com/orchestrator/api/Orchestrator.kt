@@ -38,6 +38,23 @@ object Capabilities {
     const val RING = "ring"
     const val ACTIVITY = "activity"
     const val MEDIA = "media"
+
+    /** Does [Payload.NotificationAction] to its own notifications. */
+    const val ACTIONS = "actions"
+    const val FILES = "files"
+
+    /** Shows other devices' phone calls. */
+    const val CALLS = "calls"
+
+    /** A phone whose calls can be answered, declined or silenced from elsewhere. */
+    const val CALL_CONTROL = "callControl"
+
+    /** A phone that sends text messages for the person's other devices (they turned it on). */
+    const val TEXTS = "texts"
+    const val LOCK = "lock"
+
+    /** Passes on messages between copies of the family's apps. */
+    const val APPS = "apps"
 }
 
 @Serializable
@@ -76,7 +93,18 @@ data class TicketRequest(val app: String)
  * of its own.
  */
 @Serializable
-data class Ticket(val app: String, val url: String, val ticket: String, val expiresAt: Long)
+data class Ticket(
+    val app: String,
+    val url: String,
+    val ticket: String,
+    val expiresAt: Long,
+    /** For `matrix`: who that signs in, like `@maddie:example.com`. */
+    val userId: String? = null,
+)
+
+/** The Matrix homeserver beside the orchestrator, for the apps that use one. */
+@Serializable
+data class MatrixLink(val url: String, val serverName: String)
 
 /** What `GET /api/orchestrator` says, for app servers that trust this orchestrator. */
 @Serializable
@@ -87,7 +115,18 @@ data class Discovery(
     val issuer: String,
     val jwksUri: String,
     val apps: List<String> = emptyList(),
+    val matrix: MatrixLink? = null,
 )
+
+// ---- Files ----
+
+/** A file the server keeps for its receivers, encrypted (see [FileSeal]): only its size is known here. */
+@Serializable
+data class StoredFile(val id: String, val size: Long, val expiresAt: Long)
+
+/** The most a file may be once encrypted, and how long it's kept for a device that's away. */
+@Serializable
+data class FileLimits(val maxBytes: Long, val keepSeconds: Long)
 
 // ---- Messages between devices ----
 
@@ -116,7 +155,12 @@ data class OutgoingMessage(
 )
 
 @Serializable
-data class SentMessage(val delivered: List<String>, val queued: List<String>)
+data class SentMessage(
+    val delivered: List<String>,
+    val queued: List<String>,
+    /** Devices it was for that aren't there any more: look at the list again. */
+    val unknown: List<String> = emptyList(),
+)
 
 @Serializable
 data class IncomingMessage(
@@ -183,7 +227,21 @@ sealed interface Payload {
         val at: Long,
         /** A small PNG, base64 (64 px at most). */
         val icon: String? = null,
+        /** Its buttons, three at most: pressing one sends [NotificationAction] back. */
+        val actions: List<Action> = emptyList(),
+        /** It takes a written reply, as a chat's does. */
+        val canReply: Boolean = false,
+        /** The app asked that updates to it make no sound: a progress bar, not a chat's next message. */
+        val quiet: Boolean = false,
     ) : Payload
+
+    @Serializable
+    data class Action(val id: String, val title: String)
+
+    /** The person pressed a button of the notification [key], or wrote a [reply], on another device. */
+    @Serializable
+    @SerialName("notificationAction")
+    data class NotificationAction(val key: String, val action: String? = null, val reply: String? = null) : Payload
 
     /** The notification [key] was dismissed there: take it away here. */
     @Serializable
@@ -226,5 +284,61 @@ sealed interface Payload {
     data class Media(
         /** "play", "pause", "toggle", "next", "previous". */
         val action: String,
+    ) : Payload
+
+    /** A file is waiting on the server ([StoredFile.id]), encrypted with [key]: see [FileSeal]. */
+    @Serializable
+    @SerialName("file")
+    data class File(
+        val id: String,
+        /** 32 bytes, base64. */
+        val key: String,
+        val name: String,
+        /** The file's own size, before encryption. */
+        val size: Long,
+        val mime: String = "",
+    ) : Payload
+
+    /** A phone call on the sending phone. */
+    @Serializable
+    @SerialName("call")
+    data class Call(
+        val id: String,
+        /** "ringing", "active", "ended". */
+        val state: String,
+        /** Who's calling, from the phone's contacts; empty if it doesn't know. */
+        val name: String = "",
+        val number: String = "",
+        val at: Long,
+    ) : Payload
+
+    /** Answer, decline or silence the call [id] on the receiving phone. */
+    @Serializable
+    @SerialName("callAction")
+    data class CallAction(
+        val id: String,
+        /** "answer", "decline", "silence". */
+        val action: String,
+    ) : Payload
+
+    /** Send this text message from the receiving phone's number. */
+    @Serializable
+    @SerialName("text")
+    data class Text(val to: String, val body: String) : Payload
+
+    /** Lock the receiving device's screen. */
+    @Serializable
+    @SerialName("lock")
+    data object Lock : Payload
+
+    /** From one of the family's apps to the same app on the receiving device. */
+    @Serializable
+    @SerialName("app")
+    data class App(
+        val app: String,
+        /** The app's own word for what this is. */
+        val kind: String,
+        val data: String,
+        val at: Long,
     ) : Payload
 }

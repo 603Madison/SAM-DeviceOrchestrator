@@ -74,16 +74,64 @@ object Schema {
         );
         CREATE INDEX messages_to ON messages(to_device, sent_at)
         """,
+        // 2: files on their way (encrypted; only sizes are known here), who's still to collect each; people's names
+        // on the Matrix server, kept even when the account goes (so without a reference) and never given to anyone else.
+        // Messages get a number that only goes up, so a live line can say where it is in the queue.
+        """
+        ALTER TABLE users ADD COLUMN oidc_username TEXT;
+        ALTER TABLE users ADD COLUMN identity_at INTEGER;
+        UPDATE users SET identity_at = last_login_at WHERE oidc_subject IS NOT NULL;
+        CREATE TABLE files (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            from_device TEXT,
+            size INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            complete INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX files_user ON files(user_id);
+        CREATE TABLE file_receivers (
+            file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+            device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+            PRIMARY KEY (file_id, device_id)
+        );
+        CREATE INDEX file_receivers_device ON file_receivers(device_id);
+        CREATE TABLE matrix_names (
+            localpart TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL UNIQUE,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE messages_2 (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            id TEXT NOT NULL UNIQUE,
+            to_device TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+            from_device TEXT,
+            from_name TEXT NOT NULL DEFAULT '',
+            sent_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            collapse_key TEXT,
+            sealed TEXT NOT NULL
+        );
+        INSERT INTO messages_2 (id, to_device, from_device, from_name, sent_at, expires_at, collapse_key, sealed)
+            SELECT id, to_device, from_device, from_name, sent_at, expires_at, collapse_key, sealed FROM messages ORDER BY sent_at, rowid;
+        DROP TABLE messages;
+        ALTER TABLE messages_2 RENAME TO messages;
+        CREATE INDEX messages_to ON messages(to_device, seq);
+        CREATE INDEX messages_expiry ON messages(expires_at);
+        CREATE INDEX sessions_expiry ON sessions(expires_at)
+        """,
     )
 
-    fun migrate(db: Database) = db.blockingTx {
+    /** Up to [to] migrations, for tests of an older database being brought up to date. */
+    fun migrate(db: Database, to: Int = migrations.size) = db.blockingTx {
         val current = long("PRAGMA user_version").toInt()
         require(current <= migrations.size) {
             "This database was made by a newer SuperAwesomeMagicalOrchestrator server (schema $current); update the server"
         }
-        migrations.drop(current).forEach { migration ->
+        migrations.take(to).drop(current).forEach { migration ->
             migration.split(";").map { it.trim() }.filter { it.isNotEmpty() }.forEach(::execute)
         }
-        execute("PRAGMA user_version = ${migrations.size}")
+        execute("PRAGMA user_version = ${maxOf(current, to)}")
     }
 }

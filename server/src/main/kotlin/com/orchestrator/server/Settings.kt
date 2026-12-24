@@ -37,8 +37,24 @@ data class ServerSettings(
     /** The family's servers: where signed-in devices find each app, and who sign-in tickets are made for. */
     val apps: List<AppLink> = emptyList(),
     /** How long something sent to a device that's away is kept for it, in hours at most. */
-    val keepHours: Int = 72,
+    val keepHours: Int = 168,
+    /** The biggest file that may be sent between devices, in MB. */
+    val fileMaxMb: Int = 1024,
+    val matrix: MatrixSettings = MatrixSettings(),
 )
+
+/** The Matrix homeserver beside the orchestrator. Blank: there isn't one. */
+@Serializable
+data class MatrixSettings(
+    /** e.g. https://matrix.example.com */
+    val url: String = "",
+    /** What comes after the colon in people's Matrix names. The homeserver can never change it. */
+    val serverName: String = "",
+    /** Talk to other Matrix servers. Off: only the people here can write to each other. */
+    val federation: Boolean = false,
+) {
+    val ready: Boolean get() = url.isNotBlank() && serverName.isNotBlank()
+}
 
 /** The server's settings, kept in the database and changed from the admin page. */
 class SettingsStore(private val db: Database, private val secrets: SecretBox) {

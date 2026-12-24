@@ -171,10 +171,11 @@ class OidcClient(
         val claims = verifyIdToken(discovery, settings, secret, idToken, nonce)
 
         var groups = groupsOf(claims.getClaim(settings.groupsClaim))
-        val needsGroups = settings.userGroup.isNotBlank() || settings.adminGroup.isNotBlank()
         var userinfo: JsonObject? = null
-        if (groups == null && needsGroups) {
-            userinfo = fetchUserinfo(discovery, tokens.string("access_token"))
+        if (groups == null) {
+            // Asked even when nothing here needs them: the apps this person's tickets go to may.
+            // Only an answer about this same person counts.
+            userinfo = fetchUserinfo(discovery, tokens.string("access_token"))?.takeIf { it.string("sub") == claims.subject }
             groups = groupsOf(userinfo?.get(settings.groupsClaim))
         }
         fun claim(name: String): String? = (claims.getClaim(name) as? String)?.takeIf { it.isNotBlank() }
@@ -271,12 +272,15 @@ class OidcClient(
         /** Groups as a list of names (Authentik), or a single string. */
         fun groupsOf(value: Any?): Set<String>? = when (value) {
             null -> null
-            is String -> setOf(value)
-            is Collection<*> -> value.mapNotNull { it?.toString() }.toSet()
-            is JsonArray -> value.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
-            is JsonPrimitive -> value.contentOrNull?.let { setOf(it) }
+            is String -> named(listOf(value))
+            is Collection<*> -> named(value.mapNotNull { it?.toString() })
+            is JsonArray -> named(value.mapNotNull { (it as? JsonPrimitive)?.contentOrNull })
+            is JsonPrimitive -> value.contentOrNull?.let { named(listOf(it)) }
             else -> null
         }
+
+        /** A group with no name is no group: it would match a setting left blank. */
+        private fun named(groups: List<String>): Set<String> = groups.filter { it.isNotBlank() }.toSet()
 
         private fun JsonObject.string(name: String): String? = (get(name) as? JsonPrimitive)?.contentOrNull
 

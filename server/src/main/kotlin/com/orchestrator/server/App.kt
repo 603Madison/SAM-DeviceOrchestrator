@@ -5,6 +5,7 @@ import com.orchestrator.api.ErrorBody
 import com.orchestrator.server.admin.adminRoutes
 import com.orchestrator.server.auth.authRoutes
 import com.orchestrator.server.devices.deviceRoutes
+import com.orchestrator.server.files.fileRoutes
 import com.orchestrator.server.auth.onHttps
 import io.ktor.http.CacheControl
 import io.ktor.http.ContentType
@@ -18,6 +19,7 @@ import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.calllogging.CallLogging
 import io.ktor.server.plugins.compression.Compression
 import io.ktor.server.plugins.compression.deflate
+import io.ktor.server.plugins.compression.excludeContentType
 import io.ktor.server.plugins.compression.gzip
 import io.ktor.server.plugins.compression.minimumSize
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
@@ -44,6 +46,8 @@ private val log = LoggerFactory.getLogger("samo")
 /** The most a request to [path] may send, in bytes: something sealed for every device is the biggest. */
 fun bodyLimitFor(path: String): Long = when (path) {
     "/api/messages" -> 4L * 1024 * 1024
+    // Counted as it comes, against the server's own limit (FileStore).
+    "/api/files" -> Long.MAX_VALUE
     else -> 256L * 1024
 }
 
@@ -58,6 +62,8 @@ fun Application.module(services: Services) {
     install(Compression) {
         // Answers only: a compressed request could unpack to gigabytes before anything else looks at it.
         mode = io.ktor.server.plugins.compression.CompressionConfig.Mode.CompressResponse
+        // Files come encrypted: there's nothing in them to squeeze.
+        excludeContentType(ContentType.Application.OctetStream)
         gzip { minimumSize(1024) }
         deflate { minimumSize(1024) }
     }
@@ -130,6 +136,7 @@ fun Application.module(services: Services) {
         authRoutes(services)
         adminRoutes(services)
         deviceRoutes(services)
+        fileRoutes(services)
         route("/api/{...}") {
             handle { call.respond(HttpStatusCode.NotFound, ErrorBody("No such API")) }
         }

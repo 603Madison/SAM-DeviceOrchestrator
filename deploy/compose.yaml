@@ -13,6 +13,16 @@ services:
     volumes:
       # :Z relabels the folder for SELinux (Fedora, RHEL); harmless elsewhere.
       - ./data:/data:Z
+      # Where it writes the Matrix server's settings, if there's one (docs/MATRIX.md).
+      - matrix-config:/matrix
+    # It needs nothing beyond its data folder: no privileges, nothing else to write to.
+    read_only: true
+    tmpfs:
+      # SQLite's own library is unpacked here, so it has to be allowed to run.
+      - /tmp:rw,exec,nosuid,nodev,size=64m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
     environment:
       # The address people use, needed for single sign-on behind a reverse proxy.
       # SAMO_PUBLIC_URL: https://orchestrator.example.com
@@ -29,4 +39,31 @@ services:
       # SAMO_OIDC_CLIENT_SECRET: ...
       # SAMO_OIDC_USER_GROUP: family
       # SAMO_OIDC_ADMIN_GROUP: family-admins
+      # A Matrix server beside this one: set these, and start with `--profile matrix` (docs/MATRIX.md).
+      # SAMO_MATRIX_URL: https://matrix.example.com
+      # SAMO_MATRIX_SERVER_NAME: example.com
+      SAMO_MATRIX_CONFIG: /matrix/tuwunel.toml
+      # The biggest file that may be sent between devices, in MB (1024 if it isn't set):
+      # SAMO_FILE_MAX_MB: "1024"
       TZ: America/New_York
+
+  # Messages and calls for the family's apps: everyone signed in to the orchestrator has an account here.
+  matrix:
+    profiles: [matrix]
+    image: ghcr.io/matrix-construct/tuwunel:v2.1.1
+    container_name: superawesomemagicalorchestrator-matrix
+    restart: unless-stopped
+    depends_on: [superawesomemagicalorchestrator]
+    ports:
+      - "127.0.0.1:8098:8008"
+    volumes:
+      - matrix-data:/var/lib/tuwunel
+      - matrix-config:/etc/tuwunel:ro
+    environment:
+      TUWUNEL_CONFIG: /etc/tuwunel/tuwunel.toml
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  matrix-config:
+  matrix-data:

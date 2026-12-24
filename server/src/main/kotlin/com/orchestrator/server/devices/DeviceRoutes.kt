@@ -33,8 +33,9 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
-import kotlinx.coroutines.channels.consumeEach
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 
@@ -45,15 +46,12 @@ suspend fun Services.deviceList(userId: String, currentId: String? = null): List
     devices.list(userId).map { it.copy(online = hub.online(it.id), current = it.id == currentId) }
 
 /** Tells a person's connected devices that their list of devices changed. */
-suspend fun Services.announceDevices(userId: String) {
-    val all = devices.list(userId).map { it.copy(online = hub.online(it.id)) }
-    hub.devicesChanged(userId) { current -> all.map { it.copy(current = it.id == current) } }
-}
+fun Services.announceDevices(userId: String) = hub.nudgeAll(userId)
 
 private suspend fun ApplicationCall.signedIn(services: Services): Principal = principal(services) ?: throw ApiError.unauthorized()
 
 /** The device asking: an app sign-in that has registered. */
-private suspend fun ApplicationCall.device(services: Services): Pair<Principal, Device> {
+internal suspend fun ApplicationCall.device(services: Services): Pair<Principal, Device> {
     val principal = signedIn(services)
     val device = services.devices.bySession(principal.session.id) ?: throw ApiError.forbidden("This device hasn't registered yet")
     return principal to device
@@ -64,7 +62,7 @@ fun Route.deviceRoutes(services: Services) {
     get("/api/orchestrator") {
         val base = publicBase(services, call)
         val settings = services.settings.get()
-        call.respond(Discovery(settings.serverName, Services.version, base, "$base/api/orchestrator/keys", settings.apps.map { it.id }))
+        call.respond(Discovery(settings.serverName, Services.version, base, "$base/api/orchestrator/keys", settings.apps.map { it.id }, services.matrix.link()))
     }
     get("/api/orchestrator/keys") {
         call.response.headers.append("Cache-Control", "public, max-age=300")
@@ -82,11 +80,18 @@ fun Route.deviceRoutes(services: Services) {
         if (principal.user.breakGlass) throw ApiError.forbidden("The break-glass admin is for emergencies: sign in as yourself to use the apps")
         if (!services.ticketLimit.allow(principal.user.id)) throw ApiError.tooMany("That's a lot of sign-ins at once. Try again in a minute.")
         val wanted = call.receive<TicketRequest>().app.trim().lowercase()
+        // Tickets say where they're from, and that must be the one address every server was told.
+        val issuer = services.publicUrl() ?: throw ApiError.conflict("This orchestrator needs its public address set first (an admin does that)")
+        val who = services.users.identity(principal.user.id) ?: throw ApiError.unauthorized()
+        if (who.stale(services.clock())) throw ApiError.forbidden("Sign in on the orchestrator's web page again to keep signing in to your apps")
+        if (wanted == "matrix") {
+            log.info("Matrix sign-in for {} from {}", principal.user.username, device.name)
+            return@post call.respond(services.matrix.ticket(issuer, principal.user.id, principal.user.username))
+        }
         val app = services.settings.get().apps.firstOrNull { it.id == wanted }
             ?: throw ApiError.notFound("This orchestrator doesn't know where $wanted is (an admin lists the apps)")
-        val who = services.users.identity(principal.user.id) ?: throw ApiError.unauthorized()
         log.info("Ticket for {} to {} from {}", principal.user.username, app.id, device.name)
-        call.respond(services.tickets.issue(publicBase(services, call), app, who, device))
+        call.respond(services.tickets.issue(issuer, app, who, device))
     }
 
     route("/api/devices") {
@@ -108,8 +113,7 @@ fun Route.deviceRoutes(services: Services) {
         }
         post("/me/status") {
             val (principal, device) = call.device(services)
-            services.devices.seen(device.id, call.receive<DeviceStatus>().battery)
-            services.announceDevices(principal.user.id)
+            if (services.devices.seen(device.id, call.receive<DeviceStatus>().battery)) services.announceDevices(principal.user.id)
             call.respond(mapOf("ok" to true))
         }
         route("/{id}") {
@@ -125,7 +129,6 @@ fun Route.deviceRoutes(services: Services) {
                 val id = call.parameters["id"].orEmpty()
                 val session = services.devices.sessionOf(principal.user.id, id) ?: throw ApiError.notFound("No such device")
                 services.sessions.revoke(principal.user.id, session)
-                services.hub.drop(id)
                 services.announceDevices(principal.user.id)
                 call.respond(mapOf("ok" to true))
             }
@@ -143,20 +146,22 @@ fun Route.deviceRoutes(services: Services) {
             if (outgoing.to.size > DeviceStore.MAX_DEVICES) throw ApiError.badRequest("That's too many devices")
             val collapse = outgoing.collapseKey?.takeIf { it.isNotBlank() }?.take(64)
             val mine = services.devices.list(principal.user.id).associateBy { it.id }
-            outgoing.to.forEach { (id, sealed) ->
-                if (id !in mine) throw ApiError.notFound("No such device")
+            outgoing.to.values.forEach { sealed ->
                 if (sealed.ct.length > MAX_SEALED || sealed.epk.length > 128 || sealed.nonce.length > 32) throw ApiError.badRequest("That's too big to send")
             }
+            // One that's gone (removed since the sender last looked) doesn't stop the rest.
+            val (there, unknown) = outgoing.to.entries.partition { it.key in mine }
+            if (there.isEmpty()) throw ApiError.notFound("No such device")
             val keepMs = services.settings.get().keepHours.coerceIn(1, 24 * 30) * 3_600_000L
             val ttl = (outgoing.ttlSeconds.coerceIn(10, 30L * 24 * 3600) * 1000).coerceAtMost(keepMs)
             val delivered = mutableListOf<String>()
             val queued = mutableListOf<String>()
-            outgoing.to.forEach { (id, sealed) ->
-                val message = services.messages.add(id, from?.id, from?.name ?: "The web page", sealed, ttl, collapse)
-                if (services.hub.deliver(id, message)) delivered += id else queued += id
+            there.forEach { (id, sealed) ->
+                services.messages.add(id, from?.id, from?.name ?: "The web page", sealed, ttl, collapse)
+                if (services.hub.nudge(id)) delivered += id else queued += id
             }
             from?.let { services.devices.seen(it.id) }
-            call.respond(SentMessage(delivered, queued))
+            call.respond(SentMessage(delivered, queued, unknown.map { it.key }))
         }
         // For a device that can't keep a stream open: what's waiting, to fetch now and then.
         get {
@@ -185,15 +190,29 @@ fun Route.deviceRoutes(services: Services) {
         }
         val userId = principal.user.id
         val connection = services.hub.connect(userId, device.id)
+        suspend fun give(frame: StreamFrame) = send(Frame.Text(ApiJson.encodeToString(StreamFrame.serializer(), frame)))
         val sender = launch {
-            connection.frames.consumeEach { send(Frame.Text(ApiJson.encodeToString(StreamFrame.serializer(), it))) }
-            // The hub closed it: signed out, or the device connected again somewhere else.
+            var place = 0L
+            while (true) {
+                // Signed out, turned off or removed meanwhile: whatever ended the sign-in nudges the line.
+                val still = services.sessions.valid(principal.session.id) && services.devices.bySession(principal.session.id) != null
+                if (!still) break
+                if (connection.devicesChanged.getAndSet(false)) give(StreamFrame.Devices(services.deviceList(userId, device.id)))
+                do {
+                    val next = services.messages.after(device.id, place)
+                    next.forEach { (seq, message) ->
+                        give(StreamFrame.Message(message))
+                        place = seq
+                    }
+                } while (next.isNotEmpty())
+                // Closed: the device connected again somewhere else.
+                if (connection.nudges.receiveCatching().isClosed) break
+            }
             close(CloseReason(CloseReason.Codes.NORMAL, "Closed"))
         }
         try {
             services.devices.seen(device.id)
             services.announceDevices(userId)
-            services.messages.waiting(device.id).forEach { connection.frames.send(StreamFrame.Message(it)) }
             for (frame in incoming) {
                 if (frame !is Frame.Text) continue
                 val parsed = try {
@@ -205,24 +224,19 @@ fun Route.deviceRoutes(services: Services) {
                     log.debug("A frame from {} that isn't one: {}", device.name, e.message)
                     continue
                 }
-                // A device that was signed out mid-stream stops here.
-                if (services.devices.bySession(principal.session.id) == null) break
                 when (parsed) {
                     is StreamFrame.Acked -> services.messages.acknowledge(device.id, parsed.ids)
-                    is StreamFrame.Status -> {
-                        services.devices.seen(device.id, parsed.battery)
-                        services.announceDevices(userId)
-                    }
-                    is StreamFrame.Ping -> connection.frames.trySend(StreamFrame.Ping)
+                    is StreamFrame.Status -> if (services.devices.seen(device.id, parsed.battery)) services.announceDevices(userId)
+                    is StreamFrame.Ping -> give(StreamFrame.Ping)
                     else -> {}
                 }
             }
         } finally {
             sender.cancel()
-            services.hub.disconnect(connection)
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val gone = services.hub.disconnect(connection)
+            withContext(NonCancellable) {
                 services.devices.seen(device.id)
-                services.announceDevices(userId)
+                if (gone) services.announceDevices(userId)
             }
         }
     }

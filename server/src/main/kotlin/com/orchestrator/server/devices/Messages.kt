@@ -4,6 +4,7 @@ import com.orchestrator.api.ApiJson
 import com.orchestrator.api.IncomingMessage
 import com.orchestrator.api.Sealed
 import com.orchestrator.server.db.Database
+import com.orchestrator.server.db.Row
 import com.orchestrator.server.util.Random
 
 /**
@@ -23,26 +24,34 @@ class MessageStore(private val db: Database, private val clock: () -> Long = Sys
                 "INSERT INTO messages (id, to_device, from_device, from_name, sent_at, expires_at, collapse_key, sealed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 message.id, toDevice, fromDevice, fromName, now, now + ttlMs, collapseKey, ApiJson.encodeToString(Sealed.serializer(), sealed),
             )
+            update("DELETE FROM messages WHERE to_device = ? AND expires_at <= ?", toDevice, now)
             // A device that never comes back mustn't fill the disk: the oldest go first.
             val over = long("SELECT COUNT(*) FROM messages WHERE to_device = ?", toDevice) - MAX_WAITING
             if (over > 0) {
-                update("DELETE FROM messages WHERE id IN (SELECT id FROM messages WHERE to_device = ? ORDER BY sent_at LIMIT ?)", toDevice, over)
+                update("DELETE FROM messages WHERE id IN (SELECT id FROM messages WHERE to_device = ? ORDER BY seq LIMIT ?)", toDevice, over)
             }
         }
         return message
     }
 
     suspend fun waiting(deviceId: String, limit: Int = 200): List<IncomingMessage> = db.tx {
-        query("SELECT * FROM messages WHERE to_device = ? AND expires_at > ? ORDER BY sent_at, rowid LIMIT ?", deviceId, clock(), limit) { row ->
-            IncomingMessage(
-                id = row.string("id"),
-                from = row.stringOrNull("from_device"),
-                fromName = row.string("from_name"),
-                sentAt = row.long("sent_at"),
-                sealed = ApiJson.decodeFromString(Sealed.serializer(), row.string("sealed")),
-            )
+        query("SELECT * FROM messages WHERE to_device = ? AND expires_at > ? ORDER BY seq LIMIT ?", deviceId, clock(), limit, map = ::toMessage)
+    }
+
+    /** The next few after [seq], each with its own number: a live line's place in the queue. */
+    suspend fun after(deviceId: String, seq: Long, limit: Int = 50): List<Pair<Long, IncomingMessage>> = db.tx {
+        query("SELECT * FROM messages WHERE to_device = ? AND seq > ? AND expires_at > ? ORDER BY seq LIMIT ?", deviceId, seq, clock(), limit) {
+            it.long("seq") to toMessage(it)
         }
     }
+
+    private fun toMessage(row: Row) = IncomingMessage(
+        id = row.string("id"),
+        from = row.stringOrNull("from_device"),
+        fromName = row.string("from_name"),
+        sentAt = row.long("sent_at"),
+        sealed = ApiJson.decodeFromString(Sealed.serializer(), row.string("sealed")),
+    )
 
     suspend fun acknowledge(deviceId: String, ids: List<String>) {
         if (ids.isEmpty()) return

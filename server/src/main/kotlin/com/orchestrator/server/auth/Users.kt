@@ -8,6 +8,7 @@ import com.orchestrator.server.util.Passwords
 import com.orchestrator.server.util.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import com.orchestrator.api.Role
 import com.orchestrator.api.User
 
@@ -17,6 +18,25 @@ class UserStore(
     private val passwords: Passwords,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    /**
+     * Hashing passwords is slow on purpose: it gets a corner of the machine, so a crowd of sign-ins
+     * can't take it all, and a queue that's already long turns people away rather than growing.
+     */
+    private val hasher = Dispatchers.Default.limitedParallelism(2)
+    private val hashingNow = AtomicInteger()
+
+    private suspend fun <T> hashing(work: () -> T): T {
+        if (hashingNow.incrementAndGet() > MAX_HASHING) {
+            hashingNow.decrementAndGet()
+            throw ApiError.tooMany("Lots of people are signing in just now. Try again in a moment.")
+        }
+        try {
+            return withContext(hasher) { work() }
+        } finally {
+            hashingNow.decrementAndGet()
+        }
+    }
+
     suspend fun count(): Long = db.tx { long("SELECT COUNT(*) FROM users") }
 
     suspend fun list(): List<User> = db.tx { query("SELECT * FROM users ORDER BY username COLLATE NOCASE", map = ::toUser) }
@@ -34,7 +54,7 @@ class UserStore(
         val found = db.tx {
             one("SELECT * FROM users WHERE username = ?", username.trim()) { toUser(it) to it.stringOrNull("password_hash") }
         }
-        val ok = withContext(Dispatchers.Default) { passwords.verify(password, found?.second) }
+        val ok = hashing { passwords.verify(password, found?.second) }
         return found?.first?.takeIf { ok }
     }
 
@@ -51,7 +71,7 @@ class UserStore(
     ): User {
         val name = validUsername(username)
         password?.let(::validPassword)
-        val hash = password?.let { withContext(Dispatchers.Default) { passwords.hash(it) } }
+        val hash = password?.let { hashing { passwords.hash(it) } }
         val id = Random.id()
         db.tx {
             if (one("SELECT 1 FROM users WHERE username = ?", name) { true } == true) {
@@ -101,7 +121,7 @@ class UserStore(
      */
     suspend fun setPassword(id: String, password: String, byAdmin: Boolean = false) {
         validPassword(password)
-        val hash = withContext(Dispatchers.Default) { passwords.hash(password) }
+        val hash = hashing { passwords.hash(password) }
         val changed = db.tx {
             if (byAdmin) update("UPDATE users SET password_hash = ?, must_change_password = 1, password_set_by_admin_at = ? WHERE id = ?", hash, clock(), id)
             else update("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?", hash, id)
@@ -115,9 +135,12 @@ class UserStore(
         db.tx { update("DELETE FROM users WHERE id = ?", id) }
     }
 
-    /** What the identity provider said about [id] at their last sign-in there. */
-    suspend fun setIdentity(id: String, email: String?, groups: Set<String>) = db.tx {
-        update("UPDATE users SET email = ?, oidc_groups = ? WHERE id = ?", email?.take(254), groups.filter { '\n' !in it }.take(200).joinToString("\n"), id)
+    /** What the identity provider said about [id] at their last sign-in there, and that it was now. */
+    suspend fun setIdentity(id: String, identity: OidcIdentity) = db.tx {
+        update(
+            "UPDATE users SET email = ?, oidc_username = ?, oidc_groups = ?, identity_at = ? WHERE id = ?",
+            identity.email?.take(254), identity.username.take(254), identity.groups.filter { '\n' !in it }.joinToString("\n"), clock(), id,
+        )
     }
 
     /** Who [id] is, for a sign-in ticket. */
@@ -125,11 +148,13 @@ class UserStore(
         one("SELECT * FROM users WHERE id = ? AND disabled = 0", id) { row ->
             TicketIdentity(
                 userId = row.string("id"),
-                username = row.string("username"),
+                // As the provider has it, never as it was changed to fit here ("maddie!" isn't "maddie"): apps match people by it.
+                username = row.stringOrNull("oidc_username") ?: row.string("username"),
                 displayName = row.string("display_name"),
                 email = row.stringOrNull("email"),
                 oidcIssuer = row.stringOrNull("oidc_issuer"),
                 oidcSubject = row.stringOrNull("oidc_subject"),
+                identityAt = row.longOrNull("identity_at"),
                 groups = row.string("oidc_groups").split('\n').filter { it.isNotEmpty() },
             )
         }
@@ -142,6 +167,7 @@ class UserStore(
     companion object {
         const val MAX_NAME = 64
         const val MIN_PASSWORD = 8
+        private const val MAX_HASHING = 32
         private val USERNAME = Regex("[A-Za-z0-9._@-]{1,$MAX_NAME}")
 
         fun validUsername(username: String): String {

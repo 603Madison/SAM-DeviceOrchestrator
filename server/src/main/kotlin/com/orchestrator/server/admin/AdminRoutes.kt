@@ -4,6 +4,7 @@ import com.orchestrator.server.ApiError
 import com.orchestrator.server.OidcSettings
 import com.orchestrator.server.ServerConfig
 import com.orchestrator.server.ServerSettings
+import com.orchestrator.server.matrix.Matrix
 import com.orchestrator.server.Services
 import com.orchestrator.api.AppLink
 import com.orchestrator.api.Role
@@ -40,6 +41,10 @@ data class AdminSettings(
     /** Settings fixed by environment variables, which win at every start. */
     val fromEnvironment: List<String>,
     val version: String,
+    /** The settings for a Matrix homeserver to accept sign-ins from here, once there's one (and a public address). */
+    val matrixConfig: String? = null,
+    /** They're written where the homeserver beside this server reads them, so nothing needs copying. */
+    val matrixManaged: Boolean = false,
 )
 
 @Serializable
@@ -81,6 +86,8 @@ fun Route.adminRoutes(services: Services) {
                     val id = call.parameters["id"].orEmpty()
                     if (id == admin.id) throw ApiError.badRequest("You can't delete your own account")
                     services.users.delete(id)
+                    services.pending.forget(id)
+                    services.hub.nudgeAll(id)
                     // The account's devices, and what was waiting for them, go with it.
                     call.respond(mapOf("ok" to true))
                 }
@@ -117,6 +124,7 @@ fun Route.adminRoutes(services: Services) {
                 throw ApiError.badRequest("Enter the client secret again for the new identity provider")
             }
             services.settings.update { next }
+            services.publicUrl()?.let { services.matrix.writeConfig(it) }
             change.oidcClientSecret?.let { services.settings.setOidcClientSecret(it.trim()) }
             call.respond(adminSettings(services, call))
         }
@@ -141,6 +149,8 @@ private suspend fun adminSettings(services: Services, call: io.ktor.server.appli
     redirectUri = redirectUri(services, call),
     fromEnvironment = services.config.overrides.keys.filter { it in ServerConfig.OVERRIDES }.sorted(),
     version = Services.version,
+    matrixConfig = services.publicUrl()?.let { services.matrix.config(it) },
+    matrixManaged = services.config.matrixConfig != null,
 )
 
 private fun validated(settings: ServerSettings): ServerSettings {
@@ -165,6 +175,8 @@ private fun validated(settings: ServerSettings): ServerSettings {
     return settings.copy(
         apps = apps.take(50).map { it.copy(name = it.name.ifBlank { Services.KNOWN_APPS[it.id] ?: it.id }) },
         keepHours = settings.keepHours.coerceIn(1, 24 * 30),
+        fileMaxMb = settings.fileMaxMb.coerceIn(1, 100_000),
+        matrix = Matrix.validated(settings.matrix),
         serverName = settings.serverName.trim().take(80).ifBlank { "SuperAwesomeMagicalOrchestrator" },
         publicUrl = publicUrl,
         oidc = oidc.copy(
